@@ -106,7 +106,7 @@ Version: 3.0.4
 26/10/21: Fixed ImageGlass download
 26/10/23: Version 3.0 with complete redesign, fixed download for XenCenter and VM Tools, corrected KeepassXC download
 26/11/17: Firefox download correction
-26/12/98: Fixed MS Powershell 7.x (changed channel to LTS), fixed FileZilla
+26/12/98: Fixed MS Powershell 7.x (changed channel to LTS), fixed FileZilla, fixed openJDK
 # Notes
 #>
 Param (
@@ -4883,7 +4883,7 @@ IF ($SoftwareSelection.MicrosoftOpenJDK -eq $true) {
 	$Product = "Microsoft OpenJDK 21"
 	$PackageName = "MicrosoftOpenJDK"
 	Try {
-		$MicrosoftOpenJDK = Get-EvergreenApp -Name MicrosoftOpenJDK21 | Where-Object {$_.Architecture -eq "x64"} -ErrorAction Stop
+		$MicrosoftOpenJDK = Get-EvergreenApp -Name MicrosoftOpenJDK21 | Where-Object {$_.Architecture -eq "x64" -and $_.Type -eq "msi"} -ErrorAction Stop
 	} catch {
 		Write-Warning "Failed to find update of $Product because $_.Exception.Message"
 		}
