@@ -17,7 +17,7 @@ the version number and will update the package.
 Many thanks to Aaron Parker, Bronson Magnan and Trond Eric Haarvarstein for the module!
 https://github.com/aaronparker/Evergreen
 Run as admin!
-Version: 3.0.3
+Version: 3.0.4
 06/24: Changed internet connection check
 06/25: Changed internet connection check
 06/27: [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 at the top of the script
@@ -106,6 +106,7 @@ Version: 3.0.3
 26/10/21: Fixed ImageGlass download
 26/10/23: Version 3.0 with complete redesign, fixed download for XenCenter and VM Tools, corrected KeepassXC download
 26/11/17: Firefox download correction
+26/12/98: Fixed MS Powershell 7.x (changed channel to LTS), fixed FileZilla
 # Notes
 #>
 Param (
@@ -114,7 +115,7 @@ Param (
 )
 # TLS settings
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-[version]$EvergreenVersion = "3.0.3"
+[version]$EvergreenVersion = "3.0.4"
 
 
 # ======================
@@ -3127,21 +3128,48 @@ IF ($SoftwareSelection.Firefox -eq $true) {
 	}
 }
 
+
 # Download FileZilla Client
+# FileZilla does not allow automated downloads from its own servers (download page protected by a JavaScript bot check,
+# download links are signed and expire, the update server is not reachable). Third-party tools must host the files themselves.
+# Source is therefore the Chocolatey community package, which contains the original installer.
+# The installer is checked with the version from the package and the Authenticode signature of the vendor.
 IF ($SoftwareSelection.FileZilla -eq $true) {
 	$Product = "FileZilla"
 	$PackageName = "FileZilla"
-	$URLFilezilla = "https://patchmypc.com/freeupdater/definitions/definitions.xml"
-	$webRequestFilezilla = Invoke-WebRequest -UseBasicParsing -Uri ($URLFilezilla) -SessionVariable websession
-	$regexAppFilezilla = "<FileZillax64Download>.*"
-	$UrlFilezilla = $webRequestFilezilla.RawContent | Select-String -Pattern $regexAppFilezilla -AllMatches | ForEach-Object { $_.Matches.Value } | Select-Object -First 1
-    $UrlFilezilla = $UrlFilezilla.Split('"<')
-    $UrlFilezilla = $UrlFilezilla.Split('">')
-	$UrlFilezilla = $UrlFilezilla[2]
-	$FileZillaFileName = [System.IO.Path]::GetFileName($URLFilezilla)
-	if ($FileZillaFileName -match '_([0-9.]+)_([a-zA-Z0-9-]+)\.exe') {
-		$Version = $matches[1]
-    }
+	$Version = $null
+	$ChocoApi = "https://community.chocolatey.org/api/v2"
+	$ChocoPackageVersion = $null
+	# Version check 1: Chocolatey feed (latest version of the package)
+	Try {
+		$ChocoFeed = Invoke-WebRequest -UseBasicParsing -Uri ($ChocoApi + '/FindPackagesById()?id=''filezilla''&$filter=IsLatestVersion') -ErrorAction Stop
+		$ChocoContent = $ChocoFeed.Content
+		# Windows PowerShell returns the Atom feed as byte array, convert to text
+		IF ($ChocoContent -is [byte[]]) { $ChocoContent = [System.Text.Encoding]::UTF8.GetString($ChocoContent) }
+		$ChocoMatch = [regex]::Match([string]$ChocoContent, '<d:Version[^>]*>\s*(\d+(?:\.\d+)+)\s*</d:Version>')
+		IF ($ChocoMatch.Success) { $ChocoPackageVersion = $ChocoMatch.Groups[1].Value }
+	} catch {
+		Write-Warning "Chocolatey feed: failed to find update of $Product because $($_.Exception.Message)"
+	}
+	# Version check 2 (fallback): file name of the latest package (redirect target)
+	IF (!$ChocoPackageVersion) {
+		Try {
+			$ChocoRequest = [System.Net.HttpWebRequest]::Create("$ChocoApi/package/filezilla")
+			$ChocoRequest.Method = "HEAD"
+			$ChocoRequest.AllowAutoRedirect = $false
+			$ChocoResponse = $ChocoRequest.GetResponse()
+			$ChocoLocation = $ChocoResponse.Headers["Location"]
+			$ChocoResponse.Close()
+			IF ($ChocoLocation -match 'filezilla\.(\d+(?:\.\d+)+)\.nupkg') { $ChocoPackageVersion = $matches[1] }
+		} catch {
+			Write-Warning "Chocolatey package: failed to find update of $Product because $($_.Exception.Message)"
+		}
+	}
+	IF ($ChocoPackageVersion) {
+		# Chocolatey can add a fix suffix (e.g. 3.72.1.20261201), FileZilla version = first three parts
+		$Version = ($ChocoPackageVersion.Split('.') | Select-Object -First 3) -join '.'
+		Try { [void][version]$Version } catch { $Version = $null }
+	}
 	$InstallerType = "exe"
 	$Source = "$PackageName" + "." + "$InstallerType"
 	$CurrentVersion = Get-Content -Path "$SoftwareFolder\$Product\Version.txt" -EA SilentlyContinue
@@ -3156,14 +3184,37 @@ IF ($SoftwareSelection.FileZilla -eq $true) {
 		Remove-Item "$SoftwareFolder\$Product\*" -Recurse
 		Start-Transcript $LogPS | Out-Null
 		New-Item -Path "$SoftwareFolder\$Product" -Name "Download date $Date.txt" | Out-Null
-		Set-Content -Path "$SoftwareFolder\$Product\Version.txt" -Value "$Version"
 		Write-Host -ForegroundColor Yellow "Starting Download of $Product $Version"
-		#Invoke-WebRequest -Uri $URL -OutFile ("$SoftwareFolder\$Product\" + ($Source))
+		$ChocoTemp = Join-Path $env:TEMP "FileZilla_choco"
+		$ChocoZip = Join-Path $env:TEMP "FileZilla_choco.zip"
 		Try {
-			Get-FileFromWeb -Url $UrlFilezilla -File ("$SoftwareFolder\$Product\" + ($Source))
+			Remove-Item $ChocoTemp, $ChocoZip -Recurse -Force -EA SilentlyContinue
+			Invoke-WebRequest -UseBasicParsing -Uri "$ChocoApi/package/filezilla/$ChocoPackageVersion" -OutFile $ChocoZip -ErrorAction Stop
+			Expand-Archive -Path $ChocoZip -DestinationPath $ChocoTemp -Force -ErrorAction Stop
+			$FileZillaExe = Get-ChildItem -Path $ChocoTemp -Recurse -Filter "*.exe" | Where-Object { $_.Name -match 'win64' } | Sort-Object Length -Descending | Select-Object -First 1
+			IF (!$FileZillaExe) {
+				Write-Host -ForegroundColor Red "The Chocolatey package does not contain the FileZilla installer"
+			}
+			ELSE {
+				# Verify: valid vendor signature and matching file version
+				$Signature = Get-AuthenticodeSignature -FilePath $FileZillaExe.FullName
+				$FileVersion = $FileZillaExe.VersionInfo.ProductVersion
+				IF ($Signature.Status -ne "Valid" -or $Signature.SignerCertificate.Subject -notmatch 'Tim Kosse|FileZilla') {
+					Write-Host -ForegroundColor Red "Signature check failed for $($FileZillaExe.Name): $($Signature.Status) $($Signature.SignerCertificate.Subject)"
+				}
+				ELSEIF ($FileVersion -and ($FileVersion -notmatch ('^' + [regex]::Escape($Version)))) {
+					Write-Host -ForegroundColor Red "Version check failed: file version $FileVersion, expected $Version"
+				}
+				ELSE {
+					Write-Host -ForegroundColor Green "Signature and version check passed ($($Signature.SignerCertificate.Subject))"
+					Copy-Item -Path $FileZillaExe.FullName -Destination ("$SoftwareFolder\$Product\" + ($Source)) -Force
+					Set-Content -Path "$SoftwareFolder\$Product\Version.txt" -Value "$Version"
+				}
+			}
 		} catch {
-			throw $_.Exception.Message
+			Write-Host -ForegroundColor Red "Download breaks with error: $($_.Exception.Message)"
 		}
+		Remove-Item $ChocoTemp, $ChocoZip -Recurse -Force -EA SilentlyContinue
 		Write-Host "Stop logging" 
 		IF (!(Test-Path -Path "$SoftwareFolder\$Product\$Source")) {
         Write-Host -ForegroundColor Red "Error downloading '$Source', try again later or check log file"
@@ -4082,7 +4133,7 @@ IF ($SoftwareSelection.MSPowershell -eq $true) {
 	$Product = "MS Powershell"
 	$PackageName = "Powershell"
 	Try {
-	$MSPowershell = Get-EvergreenApp -Name MicrosoftPowerShell | Where-Object {$_.Architecture -eq "x64" -and $_.Release -eq "Stable" -and $_.Type -eq "msi"} -ErrorAction Stop
+	$MSPowershell = Get-EvergreenApp -Name MicrosoftPowerShell | Where-Object {$_.Architecture -eq "x64" -and $_.Release -eq "LTS" -and $_.Type -eq "msi"} -ErrorAction Stop
 	} catch {
 		Write-Warning "Failed to find update of $Product because $_.Exception.Message"
 	}
